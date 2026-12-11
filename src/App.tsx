@@ -253,6 +253,7 @@ function App() {
   const togglePanic = () => { closePanels(); setPanic((value) => !value) }
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && document.querySelector('.reader-interactive-dialog[open]')) return
       if ((event.ctrlKey || event.metaKey) && ['k', 'p'].includes(event.key.toLowerCase())) {
         event.preventDefault(); closePanels(); setPanic(false); setPaletteOpen(true)
       } else if ((event.ctrlKey || event.metaKey) && event.key === '.') {
@@ -386,7 +387,10 @@ function App() {
     if (!link.hasAttribute('data-reader-link') || event.button === 2) return
     const fragment = activeDoc ? samePageFragment(link.href, activeDoc.sourceUrl) : null
     if (activeDoc && fragment !== null) {
-      const anchor = fragment ? event.currentTarget.querySelector<HTMLElement>(`#${CSS.escape(fragment)}`) : null
+      const anchor = fragment
+        ? (target.closest('dialog.reader-interactive-dialog')?.querySelector<HTMLElement>(`#${CSS.escape(fragment)}`) ||
+          event.currentTarget.querySelector<HTMLElement>(`#${CSS.escape(fragment)}`))
+        : null
       const top = !fragment || fragment === headingId(activeDoc.title)
       const destination = anchor || (top ? event.currentTarget.querySelector('.skin-switch') : null)
       if (destination) destination.scrollIntoView({ block: 'start' })
@@ -416,7 +420,7 @@ function App() {
   </div>
   return <div className={`stage skin-${skin}${!activeDoc && !panic ? ' home-stage' : ''}`}
     onClick={onStageClick} onClickCapture={preventNavigation} onAuxClickCapture={preventNavigation}>
-    <SkinControlsProvider value={{ activeSkin: skin, skins, onSwitchSkin: changeSkin }}>
+    <SkinControlsProvider value={{ activeSkin: skin, skins, onSwitchSkin: changeSkin, onNavigate: (url) => { void openUrl(url) }, dialogs: shown.dialogs, headingIds: shown.headingIds }}>
       {!panic && !activeDoc && homeSkin === 'word' ? <WordFrame fileName={homeDoc.fileName} statusWords={homeDoc.summary.words}>
         <article className="paper welcome-paper markdown-body">{welcome}</article></WordFrame> :
         !panic && !activeDoc && homeSkin === 'vscode' ? <div className="vsc"><VscMenuBar /><div className="vsc-body"><ActivityBar />

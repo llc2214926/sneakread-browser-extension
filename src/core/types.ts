@@ -29,10 +29,11 @@ export type Summary = {
   tables: number
 }
 
-export type ReaderDoc = {
-  title: string
+export type DeferredDialog = { title: string; html: string; baseUrl?: string; sourceId?: string }
+export type ParsedContent = { title: string; markdown: string; dialogs?: Record<string, DeferredDialog>; headingIds?: Record<string, string> }
+
+export type ReaderDoc = ParsedContent & {
   sourceUrl: string
-  markdown: string
   fetchedAt: string
   raw: string
   summary: Summary

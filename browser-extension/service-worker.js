@@ -26,7 +26,32 @@ function readPage(expectedUrl, mode) {
   const sourceUrl = location.href
   if (!['https:', 'http:'].includes(location.protocol) || (expectedUrl && expectedUrl !== sourceUrl)) return null
   if (!document.body || document.readyState === 'loading') return null
-  const snapshot = () => ({ sourceUrl, html: document.documentElement.outerHTML })
+  const snapshot = () => {
+    const inertDocument = document.implementation.createHTMLDocument('')
+    const page = inertDocument.importNode(document.documentElement, true)
+    const liveControls = document.querySelectorAll('input,textarea,select')
+    const savedControls = page.querySelectorAll('input,textarea,select')
+    liveControls.forEach((control, index) => {
+      const saved = savedControls[index]
+      if (!saved) return
+      if (control.tagName === 'INPUT') {
+        if (control.getAttribute('type')?.toLowerCase() === 'password') saved.removeAttribute('value')
+        else saved.setAttribute('value', control.value)
+        if (control.checked) saved.setAttribute('checked', '')
+        else saved.removeAttribute('checked')
+      } else if (control.tagName === 'TEXTAREA') {
+        saved.textContent = control.value
+      } else {
+        const savedOptions = saved.querySelectorAll('option')
+        control.querySelectorAll('option').forEach((option, optionIndex) => {
+          const savedOption = savedOptions[optionIndex]
+          if (option.selected) savedOption?.setAttribute('selected', '')
+          else savedOption?.removeAttribute('selected')
+        })
+      }
+    })
+    return { sourceUrl, html: page.outerHTML }
+  }
   if (mode === 'snapshot') return snapshot()
 
   const semantic = document.querySelector('article,main,[role="main"]')

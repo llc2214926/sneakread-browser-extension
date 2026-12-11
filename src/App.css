@@ -83,6 +83,63 @@
   cursor: pointer;
 }
 
+.markdown-body .reader-interactive-form {
+  margin: 1em 0;
+  padding: 14px;
+  border: 1px solid var(--pal-border, #d0d5dd);
+  border-radius: 6px;
+  background: var(--pal-bg, #fff);
+  color: var(--pal-fg, #202124);
+}
+.reader-form-fields { display: grid; gap: 10px; }
+.reader-form-field { display: grid; gap: 5px; font-size: .92em; }
+.reader-form-field.is-choice { display: flex; align-items: center; gap: 8px; }
+.reader-form-field :is(input, select, textarea) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--pal-input-border, #c8cdd4);
+  border-radius: 4px;
+  background: var(--pal-input-bg, #f2f4f7);
+  color: var(--pal-input-fg, #202124);
+  font: inherit;
+}
+.reader-form-field.is-choice input { width: auto; accent-color: var(--pal-active-bg, #1a56db); }
+.reader-form-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.reader-form-submit,
+.reader-dialog-launcher {
+  padding: 7px 12px;
+  border: 1px solid var(--pal-active-bg, #1a56db);
+  border-radius: 4px;
+  background: var(--pal-active-bg, #1a56db);
+  color: var(--pal-active-fg, #fff);
+  font: inherit;
+  cursor: pointer;
+}
+.reader-form-submit:disabled,
+.reader-inert-button:disabled { opacity: .65; cursor: not-allowed; }
+.reader-dialog-launcher { margin: 4px 0; }
+.reader-inert-button { margin: 4px 0; padding: 6px 10px; border: 1px solid var(--pal-border, #c8cdd4); border-radius: 4px; background: var(--pal-input-bg, #f2f4f7); color: var(--pal-input-fg, #202124); font: inherit; }
+.reader-interactive-dialog {
+  box-sizing: border-box;
+  width: min(40rem, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  max-height: min(82vh, 900px);
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--pal-border, #c8cdd4);
+  border-radius: 8px;
+  background: var(--pal-bg, #fff);
+  color: var(--pal-fg, #202124);
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .28);
+}
+.reader-interactive-dialog::backdrop { background: rgba(0, 0, 0, .48); }
+.reader-interactive-dialog > header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 16px; border-bottom: 1px solid var(--pal-border, #c8cdd4); }
+.reader-interactive-dialog > header button { border: 0; background: transparent; color: inherit; font: inherit; font-size: 1.4em; cursor: pointer; }
+.reader-interactive-dialog-body { max-height: calc(82vh - 52px); overflow: auto; padding: 16px; }
+.reader-interactive-dialog-body .markdown-body { color: inherit; }
+
 .markdown-body hr {
   border: 0;
   border-top: 1px solid #e2e4e8;

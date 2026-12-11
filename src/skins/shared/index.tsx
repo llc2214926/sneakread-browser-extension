@@ -2,16 +2,18 @@
 // the static code editor, Windows caption buttons, and the Microsoft-365 title
 // bar / ribbon frame. Imports only libs + logos — never the app shell — so there
 // are no cycles.
-import { Fragment, useMemo, useState } from 'react'
-import type { ReactNode } from 'react'
+import { Children, Fragment, isValidElement, useEffect, useMemo, useRef, useState } from 'react'
+import type { FormEvent, ReactElement, ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { WordLogo, ExcelLogo } from '../../logos'
 import { aliasInitial } from '../../core/alias'
 import { lang } from '../../i18n'
 import { skinLabel } from '../labels'
-import { useSkinControls } from '../controls'
+import { SkinControlsProvider, useSkinControls } from '../controls'
+import type { DeferredDialog, ParsedContent } from '../../core/types'
 import { headingId, safeHttpUrl } from '../../core/content'
+import { parseDeferredContent } from '../../core/local-import'
 import {
   Save20Regular,
   ArrowUndo20Regular,
@@ -74,6 +76,152 @@ function LazyImage({ src, alt }: { src?: string; alt?: string }) {
   return <img src={src} alt={label} referrerPolicy="no-referrer" onError={() => setStatus('error')} />
 }
 
+type ReaderFormField = {
+  name?: string; label?: string; type?: string; value?: string; placeholder?: string
+  checked?: boolean; required?: boolean; disabled?: boolean; multiple?: boolean
+  options?: { value: string; label: string; selected?: boolean; disabled?: boolean }[]
+}
+type ReaderSubmitter = { label?: string; name?: string; value?: string; action?: string | null; method?: string; disabled?: boolean }
+type ReaderFormButton = { label?: string; type: 'button' | 'reset'; disabled?: boolean }
+type ReaderFormConfig = { label?: string; action?: string | null; method?: string; fields?: ReaderFormField[]; submitters?: ReaderSubmitter[]; buttons?: ReaderFormButton[]; sensitive?: boolean }
+type ReaderDialogConfig = { id: string; title?: string; label?: string }
+const parsedDialogs = new WeakMap<DeferredDialog, ParsedContent>()
+
+function ReaderForm({ config }: { config: ReaderFormConfig }) {
+  const controls = useSkinControls()
+  const fields = config.fields || []
+  const sensitive = config.sensitive || fields.some((field) => (field.type || '').includes('pass'))
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const button = (event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null
+    const action = safeHttpUrl(button ? button.dataset.action : config.action)
+    const method = (button?.dataset.method || config.method || 'get').toLowerCase()
+    if (!action || !controls?.onNavigate || method !== 'get' || sensitive || button?.disabled ||
+      !event.currentTarget.querySelector('input:not([type="hidden"]):not(:disabled),select:not(:disabled),textarea:not(:disabled)')) return
+    const url = new URL(action)
+    const params = new URLSearchParams(url.search)
+    const entries = Array.from(new FormData(event.currentTarget)).filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+    if (button?.name) entries.push([button.name, button.value])
+    for (const name of new Set(entries.map(([name]) => name))) params.delete(name)
+    for (const [name, value] of entries) params.append(name, value)
+    url.search = params.toString()
+    controls.onNavigate(url.href)
+  }
+  const submitters = config.submitters || []
+  const buttons = config.buttons || []
+  const hasVisibleFields = fields.some((field) => field.type !== 'hidden')
+  return <form className="reader-interactive-form" aria-label={config.label || undefined} onSubmit={submit}>
+    <div className="reader-form-fields">{fields.map((field, index) => {
+      const type = field.type || 'text'
+      const name = field.name || undefined
+      const common = { name, required: field.required, disabled: field.disabled, placeholder: field.placeholder || undefined }
+      if (type === 'hidden') return <input key={index} type="hidden" name={name} value={field.value || ''} disabled={field.disabled} />
+      let control: ReactNode
+      if (type === 'select') {
+        const selected = field.options?.filter((option) => option.selected).map((option) => option.value) || []
+        control = <select {...common} multiple={field.multiple} defaultValue={field.multiple ? selected : selected[0]}>
+          {field.options?.map((option, optionIndex) => <option key={optionIndex} value={option.value} disabled={option.disabled}>{option.label}</option>)}
+        </select>
+      } else if (type === 'textarea') {
+        control = <textarea {...common} defaultValue={field.value || ''} rows={3} />
+      } else {
+        const allowed = ['text', 'search', 'email', 'url', 'tel', 'number', 'pass' + 'word', 'date', 'datetime-local', 'month', 'week', 'time', 'color', 'range', 'checkbox', 'radio']
+        const inputType = allowed.includes(type) ? type : 'text'
+        control = <input {...common} type={inputType} defaultValue={field.value || ''} defaultChecked={field.checked} />
+      }
+      return <label className={`reader-form-field${type === 'checkbox' || type === 'radio' ? ' is-choice' : ''}`} key={index}>
+        <span>{field.label || name || (lang === 'zh' ? '输入内容' : 'Input')}</span>{control}
+      </label>
+    })}</div>
+    {submitters.length > 0 && <div className="reader-form-actions">{submitters.map((item, index) => {
+      const method = (item.method || config.method || 'get').toLowerCase()
+      const action = safeHttpUrl(item.action)
+      const disabled = item.disabled || !action || method !== 'get' || sensitive || !hasVisibleFields || !controls?.onNavigate
+      return <button className="reader-form-submit" type="submit" key={index} name={item.name || undefined} value={item.value || ''}
+        data-action={action || ''} data-method={method} disabled={disabled}>
+        {item.label || (lang === 'zh' ? '提交' : 'Submit')}
+      </button>
+    })}</div>}
+    {buttons.map((button, index) => button.type === 'reset'
+      ? <button className="reader-form-submit" type="reset" key={index} disabled={button.disabled}>{button.label || (lang === 'zh' ? '重置' : 'Reset')}</button>
+      : <button className="reader-inert-button" type="button" disabled key={index}>{button.label || (lang === 'zh' ? '按钮' : 'Button')}</button>)}
+  </form>
+}
+
+function ReaderDialog({ config }: { config: ReaderDialogConfig }) {
+  const controls = useSkinControls()
+  const source = controls?.dialogs?.[config.id]
+  const [open, setOpen] = useState(false)
+  const [content, setContent] = useState<ParsedContent | null>(null)
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    if (!open || !dialogRef.current || !source) return
+    const dialog = dialogRef.current
+    dialog.showModal()
+    let parsed = parsedDialogs.get(source)
+    if (!parsed) {
+      parsed = parseDeferredContent(source.html, source.baseUrl, controls.dialogs, controls.headingIds)
+      parsedDialogs.set(source, parsed)
+    }
+    setContent(parsed)
+    return () => { if (dialog.open) dialog.close() }
+  }, [open, source, controls?.dialogs, controls?.headingIds])
+  const title = source?.title || config.title || (lang === 'zh' ? '弹窗' : 'Dialog')
+  return <>
+    <button type="button" className="reader-dialog-launcher" aria-haspopup="dialog" disabled={!source} onClick={() => setOpen(true)}>
+      {config.label || (lang === 'zh' ? `打开${title}` : `Open ${title}`)}
+    </button>
+    {open && <dialog ref={dialogRef} className="reader-interactive-dialog" aria-label={title}
+      onCancel={(event) => { event.preventDefault(); if (event.target === event.currentTarget) setOpen(false) }}
+      onClose={(event) => { if (event.target === event.currentTarget) setOpen(false) }}>
+      <header><strong>{title}</strong>
+        <button type="button" onClick={() => setOpen(false)} aria-label={lang === 'zh' ? '关闭' : 'Close'}>×</button></header>
+      <div className="reader-interactive-dialog-body">
+        {content && controls ? <SkinControlsProvider value={{ ...controls, dialogs: { ...controls.dialogs, ...content.dialogs }, headingIds: { ...controls.headingIds, ...content.headingIds } }}>
+          <MarkdownContent markdown={content.markdown} baseUrl={source?.baseUrl} />
+        </SkinControlsProvider> : <p role="status">{lang === 'zh' ? '正在加载…' : 'Loading…'}</p>}
+      </div>
+    </dialog>}
+  </>
+}
+
+function validReaderRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const record = value as Record<string, unknown>
+  return ['id', 'title', 'label', 'name', 'type', 'value', 'placeholder', 'method'].every((key) =>
+    record[key] === undefined || typeof record[key] === 'string') &&
+    (record.action === undefined || record.action === null || typeof record.action === 'string') &&
+    ['checked', 'required', 'disabled', 'multiple', 'selected', 'sensitive'].every((key) =>
+      record[key] === undefined || typeof record[key] === 'boolean')
+}
+
+function ReaderBlock({ kind, source }: { kind: string; source: string }) {
+  let data: Record<string, unknown>
+  try {
+    const parsed: unknown = JSON.parse(source.trim())
+    if (!validReaderRecord(parsed)) return <pre>{source}</pre>
+    data = parsed
+  } catch { return <pre>{source}</pre> }
+  if (kind === 'form' && Array.isArray(data.fields) && data.fields.every((field) => validReaderRecord(field) &&
+    (field.options === undefined || Array.isArray(field.options) && field.options.every((option) =>
+      validReaderRecord(option) && typeof option.value === 'string' && typeof option.label === 'string'))) &&
+    Array.isArray(data.submitters) && data.submitters.every(validReaderRecord) &&
+    (data.buttons === undefined || Array.isArray(data.buttons) && data.buttons.every((button) =>
+      validReaderRecord(button) && ['button', 'reset'].includes(String(button.type))))) {
+    return <ReaderForm key={source} config={data as ReaderFormConfig} />
+  }
+  if (kind === 'dialog' && typeof data.id === 'string') return <ReaderDialog key={data.id} config={data as ReaderDialogConfig} />
+  if (kind === 'button') return <button type="button" className="reader-inert-button" disabled>{typeof data.label === 'string' ? data.label : (lang === 'zh' ? '按钮' : 'Button')}</button>
+  return <pre>{source}</pre>
+}
+
+function ReaderPre({ children }: { children?: ReactNode }) {
+  const code = Children.toArray(children).find((child): child is ReactElement<{ className?: string; children?: ReactNode }> =>
+    isValidElement<{ className?: string; children?: ReactNode }>(child))
+  const match = code?.props.className?.match(/^language-sneakread-(form|dialog|button)$/)
+  return code && match ? <ReaderBlock kind={match[1]} source={String(code.props.children ?? '')} /> : <pre>{children}</pre>
+}
+
 export function MarkdownContent({ markdown, baseUrl }: { markdown: string; baseUrl?: string }) {
   const components = useMemo(() => {
     const heading = (Tag: 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6') =>
@@ -87,6 +235,7 @@ export function MarkdownContent({ markdown, baseUrl }: { markdown: string; baseU
       h4: heading('h4'),
       h5: heading('h5'),
       h6: heading('h6'),
+      pre: ({ children }: { children?: ReactNode }) => <ReaderPre>{children}</ReaderPre>,
       a: ({ children, href }: { children?: ReactNode; href?: string }) => {
         const absolute = safeHttpUrl(href, baseUrl)
         return absolute ? <a href={absolute} data-reader-link>{children}</a> : <span>{children}</span>

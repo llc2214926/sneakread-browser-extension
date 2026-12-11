@@ -3,7 +3,7 @@
 // skin roster — without changing the fixed `Surface({ doc })` contract. The app
 // shell provides it around <SkinSurface>; skins consume it via <SkinSwitcher>.
 import { createContext, useContext } from 'react'
-import type { Skin, SkinId } from '../core/types'
+import type { DeferredDialog, Skin, SkinId } from '../core/types'
 
 export type SkinControlsValue = {
   /** The skin currently on screen (so the switcher can mark the active one). */
@@ -12,6 +12,10 @@ export type SkinControlsValue = {
   skins: Skin[]
   /** Switch the active document to another disguise. */
   onSwitchSkin: (id: SkinId) => void
+  /** Navigate safely to a reader URL from an imported GET form. */
+  onNavigate?: (url: string) => void
+  dialogs?: Record<string, DeferredDialog>
+  headingIds?: Record<string, string>
 }
 
 const SkinControlsContext = createContext<SkinControlsValue | null>(null)

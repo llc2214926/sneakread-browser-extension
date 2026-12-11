@@ -5,8 +5,9 @@ import { ExcelSkin } from '../skins/excel'
 import { parseLocalContent, parseWebContent } from './local-import'
 import { normalizeWebUrl } from './web-read'
 import type { DocumentRecord } from './types'
-import { skinDefinitions } from '../skins'
+import { skinDefinitions, skins } from '../skins'
 import { MarkdownContent, highlightMarkdownLine, splitMarkdownForChat } from '../skins/shared'
+import { SkinControlsProvider } from '../skins/controls'
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(`离线检查失败：${message}`)
@@ -44,6 +45,173 @@ export async function runOfflineChecks() {
     const relativeSurface = fragment(renderToStaticMarkup(<MarkdownContent markdown={relative.markdown} />))
     assert(relativeSurface.querySelector('a')?.getAttribute('href') === `${remote}/chapter?q=%28next%29` && relativeSurface.querySelectorAll('a').length === 1, '相对链接按页面基址解析且拒绝脚本协议')
     assert(relativeSurface.querySelector('button.reader-lazy-image')?.textContent?.includes('封面') && !relativeSurface.querySelector('img'), '图片默认显示加载按钮且不请求资源')
+
+    const interactive = parseWebContent(`<title>交互页面</title><base href="/docs/v2/"><header role="banner"><form role="search" action="/search?lang=zh&amp;q=old" method="get">
+      <label>关键词<input type="search" name="q" value="预填搜索" placeholder="搜索"></label>
+      <label><input type="checkbox" name="archived" checked>包含归档</label>
+      <select name="order"><option value="new" selected>最新</option><option value="old">最早</option><optgroup disabled><option value="no">禁用选项</option></optgroup></select>
+      <fieldset disabled><legend><label>第一图例<input name="legend" value="enabled"></label></legend><label>禁用字段<input name="disabled" value="excluded"></label></fieldset>
+      <button type="submit">搜索</button><button type="submit" formaction="/alternate?tab=1" name="mode" value="advanced">高级搜索</button><button type="reset">清除</button><button type="button">表单脚本动作</button></form></header>
+      <main><article><h1>主要内容</h1><p>正文链接 <a href="/next">下一页</a></p>
+      <button type="button">未支持的脚本按钮</button><button aria-controls="help" aria-haspopup="dialog">帮助</button></article>
+      <dialog id="help"><h2>帮助说明</h2><p>点击后才转换的弹窗内容</p>
+      <form action="dialog-search" method="get"><label>弹窗关键词<input type="search" name="term"></label><button type="submit">查询</button></form>
+      <a href="guide">帮助链接</a><script>throw new Error('dialog code executed')</script></dialog></main>`, 'interactive.html', `${remote}/article`)
+    const interactiveHtml = renderToStaticMarkup(<SkinControlsProvider value={{ activeSkin: 'word', skins, onSwitchSkin: () => {}, dialogs: interactive.dialogs }}>
+      <MarkdownContent markdown={interactive.markdown} baseUrl={`${remote}/article`} />
+    </SkinControlsProvider>)
+    const interactiveSurface = fragment(interactiveHtml)
+    assert(interactiveSurface.querySelector('.reader-interactive-form input[name="q"]') && interactiveSurface.querySelector('.reader-dialog-launcher'), '保留主界面搜索输入和弹窗触发按钮')
+    assert(interactiveSurface.querySelector<HTMLInputElement>('.reader-interactive-form input[name="archived"]')?.checked &&
+      interactiveSurface.querySelector<HTMLSelectElement>('.reader-interactive-form select[name="order"]')?.value === 'new' &&
+      interactiveSurface.querySelector<HTMLSelectElement>('.reader-interactive-form select[name="order"] option[value="no"]')?.disabled &&
+      interactiveSurface.querySelector<HTMLInputElement>('.reader-interactive-form input[name="disabled"]')?.disabled, '保留复选框、下拉框选择和继承的禁用状态')
+    assert(interactiveSurface.querySelector('.reader-inert-button:disabled') && interactiveSurface.querySelector('a[data-reader-link][href="https://offline-check.invalid/next"]'), '未识别脚本按钮保持不可执行且文章跳转仍可用')
+    assert(interactiveSurface.querySelector('.reader-interactive-form .reader-form-submit[type="reset"]') && interactiveSurface.querySelector('.reader-interactive-form .reader-inert-button:disabled'), '搜索表单保留安全重置并不伪造脚本按钮事件')
+    assert(!interactive.markdown.includes('点击后才转换的弹窗内容') && Object.keys(interactive.dialogs || {}).length === 1 &&
+      !interactiveSurface.textContent?.includes('点击后才转换的弹窗内容'), '首屏正文不携带弹窗数据')
+    const deferred = Object.values(interactive.dialogs!)[0]
+    const deferredHtml = deferred.html
+    let dialogReads = 0
+    Object.defineProperty(deferred, 'html', { get: () => { dialogReads++; return deferredHtml } })
+    const navigationCalls: string[] = []
+    const interactionHost = document.createElement('div')
+    document.body.append(interactionHost)
+    const interactionRoot = createRoot(interactionHost)
+    try {
+      flushSync(() => interactionRoot.render(<SkinControlsProvider value={{ activeSkin: 'word', skins, onSwitchSkin: () => {}, onNavigate: (url) => navigationCalls.push(url), dialogs: interactive.dialogs }}>
+        <MarkdownContent markdown={interactive.markdown} baseUrl={`${remote}/article`} />
+      </SkinControlsProvider>))
+      const form = interactionHost.querySelector<HTMLFormElement>('.reader-interactive-form')!
+      const search = form.querySelector<HTMLInputElement>('input[name="q"]')!
+      assert(search.value === '预填搜索', '保留网页预填输入内容')
+      const submitter = form.querySelector<HTMLButtonElement>('button[type="submit"]')!
+      search.value = 'two words'
+      const submitEvent = new Event('submit', { bubbles: true, cancelable: true })
+      Object.defineProperty(submitEvent, 'submitter', { value: submitter })
+      form.dispatchEvent(submitEvent)
+      assert(navigationCalls[0] === `${remote}/search?lang=zh&q=two+words&archived=on&order=new&legend=enabled`, 'GET 搜索替换旧查询值、保留无关 action 参数并省略禁用字段')
+      const advanced = form.querySelector<HTMLButtonElement>('button[name="mode"]')!
+      const advancedEvent = new Event('submit', { bubbles: true, cancelable: true })
+      Object.defineProperty(advancedEvent, 'submitter', { value: advanced })
+      form.dispatchEvent(advancedEvent)
+      assert(navigationCalls[1] === `${remote}/alternate?tab=1&q=two+words&archived=on&order=new&legend=enabled&mode=advanced`, '提交按钮保留覆盖地址和自身参数')
+      form.querySelector<HTMLButtonElement>('button[type="reset"]')!.click()
+      assert(search.value === '预填搜索', '搜索表单重置回网页预填值')
+      assert(dialogReads === 0, '主界面渲染期间不访问弹窗正文')
+      flushSync(() => interactionHost.querySelector<HTMLButtonElement>('.reader-dialog-launcher')!.click())
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const dialog = interactionHost.querySelector<HTMLDialogElement>('.reader-interactive-dialog')
+      assert(dialog?.open && dialog.textContent?.includes('点击后才转换的弹窗内容'), '点击后再解析并显示原生弹窗')
+      const dialogForm = dialog!.querySelector<HTMLFormElement>('.reader-interactive-dialog-body .reader-interactive-form')!
+      const dialogSearch = dialogForm.querySelector<HTMLInputElement>('input[name="term"]')!
+      dialogSearch.value = 'manual'
+      const dialogSubmit = dialogForm.querySelector<HTMLButtonElement>('button[type="submit"]')!
+      const dialogEvent = new Event('submit', { bubbles: true, cancelable: true })
+      Object.defineProperty(dialogEvent, 'submitter', { value: dialogSubmit })
+      dialogForm.dispatchEvent(dialogEvent)
+      assert(navigationCalls[2] === `${remote}/docs/v2/dialog-search?term=manual`, '弹窗内的表单保留原网页 base 地址并通过阅读器跳转')
+      assert(dialog!.querySelector('a[data-reader-link]')?.getAttribute('href') === `${remote}/docs/v2/guide`, '弹窗内相对链接保留原网页 base 地址')
+      assert(!dialog!.querySelector('script') && !dialog!.textContent?.includes('dialog code executed'), '惰性弹窗解析仍移除脚本')
+      flushSync(() => dialog!.dispatchEvent(new Event('cancel', { cancelable: true })))
+      assert(!interactionHost.querySelector('.reader-interactive-dialog[open]'), '弹窗支持取消/关闭事件')
+      flushSync(() => interactionHost.querySelector<HTMLButtonElement>('.reader-dialog-launcher')!.click())
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      assert(Number(dialogReads) === 1, '重复打开弹窗复用首次解析结果')
+      flushSync(() => interactionHost.querySelector<HTMLButtonElement>('.reader-interactive-dialog > header button')!.click())
+    } finally {
+      flushSync(() => interactionRoot.unmount())
+      interactionHost.remove()
+    }
+    const sibling = parseWebContent(`<main><article><button aria-controls="first" aria-haspopup="dialog">打开第一层</button></article>
+      <dialog id="first"><h2>第一层</h2><button aria-controls="second" aria-haspopup="dialog">打开第二层</button></dialog>
+      <dialog id="second"><h2>第二层</h2><p>第二层正文</p></dialog></main>`, 'siblings.html', `${remote}/siblings`)
+    const siblingHost = document.createElement('div')
+    document.body.append(siblingHost)
+    const siblingRoot = createRoot(siblingHost)
+    try {
+      flushSync(() => siblingRoot.render(<SkinControlsProvider value={{ activeSkin: 'word', skins, onSwitchSkin: () => {}, dialogs: sibling.dialogs, headingIds: sibling.headingIds }}>
+        <MarkdownContent markdown={sibling.markdown} baseUrl={`${remote}/siblings`} />
+      </SkinControlsProvider>))
+      const firstLauncher = [...siblingHost.querySelectorAll<HTMLButtonElement>('.reader-dialog-launcher')]
+        .find((button) => button.textContent?.includes('第一层'))!
+      flushSync(() => firstLauncher.click())
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const firstDialog = siblingHost.querySelector<HTMLDialogElement>('.reader-interactive-dialog[open]')!
+      const secondLauncher = [...firstDialog.querySelectorAll<HTMLButtonElement>('.reader-dialog-launcher')]
+        .find((button) => button.textContent?.includes('第二层'))!
+      flushSync(() => secondLauncher.click())
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const openDialogs = siblingHost.querySelectorAll<HTMLDialogElement>('.reader-interactive-dialog[open]')
+      assert(openDialogs.length === 2 && openDialogs[1].textContent?.includes('第二层正文'), '弹窗可延迟解析并打开兄弟弹窗')
+      flushSync(() => openDialogs[1].dispatchEvent(new Event('cancel', { bubbles: true, cancelable: true })))
+      assert(firstDialog.open && !openDialogs[1].open, '取消嵌套弹窗不会关闭外层弹窗')
+      flushSync(() => firstDialog.querySelector<HTMLButtonElement>('header button')!.click())
+    } finally {
+      flushSync(() => siblingRoot.unmount())
+      siblingHost.remove()
+    }
+    const refreshHost = document.createElement('div')
+    document.body.append(refreshHost)
+    const refreshRoot = createRoot(refreshHost)
+    const firstFormPayload = `\`\`\`sneakread-form
+{"fields":[{"name":"q","type":"search","value":"old"}],"submitters":[]}
+\`\`\``
+    const refreshedFormPayload = `\`\`\`sneakread-form
+{"fields":[{"name":"q","type":"search","value":"fresh"}],"submitters":[]}
+\`\`\``
+    try {
+      flushSync(() => refreshRoot.render(<SkinControlsProvider value={{ activeSkin: 'word', skins, onSwitchSkin: () => {} }}>
+        <MarkdownContent markdown={firstFormPayload} />
+      </SkinControlsProvider>))
+      const refreshedInput = refreshHost.querySelector<HTMLInputElement>('input[name="q"]')!
+      refreshedInput.value = 'dirty'
+      flushSync(() => refreshRoot.render(<SkinControlsProvider value={{ activeSkin: 'word', skins, onSwitchSkin: () => {} }}>
+        <MarkdownContent markdown={refreshedFormPayload} />
+      </SkinControlsProvider>))
+      assert(refreshHost.querySelector<HTMLInputElement>('input[name="q"]')?.value === 'fresh', '刷新同一位置的表单不会保留旧输入')
+    } finally {
+      flushSync(() => refreshRoot.unmount())
+      refreshHost.remove()
+    }
+    const edgeControls = parseWebContent(`<main><article>
+      <form role="search" action="/table-search" method="get"><table><tr><td><label>Term<input type="search" name="term"></label></td>
+        <td><button type="submit">Find</button><button type="button" aria-controls="filters" aria-haspopup="dialog">Filters</button></td></tr></table></form>
+      <dialog id="filters"><h2>Filter options</h2></dialog><input type="button" value="Script action">
+      </article></main>`, 'controls.html', `${remote}/controls`)
+    const edgeSurface = fragment(renderToStaticMarkup(<SkinControlsProvider value={{ activeSkin: 'word', skins, onSwitchSkin: () => {}, dialogs: edgeControls.dialogs }}>
+      <MarkdownContent markdown={edgeControls.markdown} />
+    </SkinControlsProvider>))
+    assert(edgeSurface.querySelector('.reader-interactive-form input[name="term"]') && edgeSurface.querySelector('.reader-dialog-launcher')?.textContent?.includes('Filters'),
+      '表格中的搜索框和表单内弹窗按钮仍可操作')
+    assert(edgeSurface.querySelector('.reader-inert-button:disabled')?.textContent?.includes('Script action'), '独立脚本按钮保持安全且可辨认')
+    const malformedBlock = fragment(renderToStaticMarkup(<MarkdownContent markdown={`\`\`\`sneakread-form\n{"fields":[null],"submitters":[]}\n\`\`\``} />))
+    assert(malformedBlock.querySelector('pre'), '不可信的自定义块数据异常时回退为文本')
+    const largeDialogText = '弹窗延迟正文。'.repeat(3000)
+    const largeDialog = parseWebContent(`<main><article><h1>大型弹窗</h1><button aria-controls="large">打开</button></article><dialog id="large"><p>${largeDialogText}</p></dialog></main>`,
+      'large.html', `${remote}/large`)
+    assert(largeDialog.markdown.length < 1000 && Object.values(largeDialog.dialogs || {})[0]?.html.includes(largeDialogText),
+      '大型弹窗正文不会进入首屏 Markdown')
+    const postForm = parseWebContent('<main><form method="post" action="/search"><input name="q"><button>搜索</button></form></main>', 'post.html', `${remote}/`)
+    const postSurface = fragment(renderToStaticMarkup(<SkinControlsProvider value={{ activeSkin: 'word', skins, onSwitchSkin: () => {}, onNavigate: () => {} }}>
+      <MarkdownContent markdown={postForm.markdown} baseUrl={`${remote}/`} />
+    </SkinControlsProvider>))
+    assert(postSurface.querySelector<HTMLButtonElement>('.reader-form-submit')?.disabled, '不伪造 POST 请求或泄露表单数据')
+    const credentialForm = parseWebContent('<main><form role="search" action="/search"><input type="password" name="password" value="private"><input type="search" name="q"><button>搜索</button></form></main>', 'private.html', `${remote}/`)
+    const credentialHtml = renderToStaticMarkup(<SkinControlsProvider value={{ activeSkin: 'word', skins, onSwitchSkin: () => {}, onNavigate: () => {} }}>
+      <MarkdownContent markdown={credentialForm.markdown} baseUrl={`${remote}/`} />
+    </SkinControlsProvider>)
+    const credentialSurface = fragment(credentialHtml)
+    assert(!credentialHtml.includes('private') && credentialSurface.querySelector<HTMLInputElement>('input[type="password"]')?.value === '' &&
+      credentialSurface.querySelector<HTMLButtonElement>('.reader-form-submit')?.disabled, '不回显口令或允许敏感表单提交')
+    const unflaggedCredential = `\`\`\`sneakread-form
+{"fields":[{"name":"password","type":"password","value":""}],"submitters":[{"label":"提交","action":"${remote}/login","method":"get"}]}
+\`\`\``
+    const unflaggedSurface = fragment(renderToStaticMarkup(<SkinControlsProvider value={{ activeSkin: 'word', skins, onSwitchSkin: () => {}, onNavigate: () => {} }}>
+      <MarkdownContent markdown={unflaggedCredential} />
+    </SkinControlsProvider>))
+    assert(unflaggedSurface.querySelector<HTMLButtonElement>('.reader-form-submit')?.disabled, '口令字段即使缺少敏感标记也不可提交')
+
     for (const [text, name] of [['  ', '空.txt'], ['内容', '文件.pdf'], ['<script>坏代码</script>', '空.html']]) {
       let failed = false
       try { parseLocalContent(text, name) } catch (error) {
@@ -100,6 +268,11 @@ export async function runOfflineChecks() {
         const Surface = skin.Surface
         const surface = fragment(renderToStaticMarkup(<Surface doc={{ ...doc, sourceUrl, skin: skin.id }} />))
         assert(surface.querySelector('a[data-reader-link]') && !surface.querySelector('img,iframe,object,embed,script,link,source'), `${skin.id} 保留链接且默认不加载资源`)
+        const interactiveSkin = fragment(renderToStaticMarkup(<SkinControlsProvider value={{ activeSkin: skin.id, skins, onSwitchSkin: () => {}, dialogs: interactive.dialogs }}>
+          <Surface doc={{ ...doc, ...interactive, sourceUrl: `${remote}/article`, skin: skin.id }} />
+        </SkinControlsProvider>))
+        assert(interactiveSkin.querySelector('.reader-interactive-form input[name="q"]') && interactiveSkin.querySelector('.reader-dialog-launcher') &&
+          !interactiveSkin.textContent?.includes('点击后才转换的弹窗内容'), `${skin.id} 保留主界面控件且延迟弹窗解析`)
         const textSurface = fragment(renderToStaticMarkup(<Surface doc={{ ...doc, title: txt.title, markdown: txt.markdown, skin: skin.id }} />))
         assert(textSurface.textContent?.includes('长文尾段保留'), `${skin.id} 不截断 TXT 尾段`)
         assert(textSurface.textContent?.includes('不是标题'), `${skin.id} 不移除 TXT 标题字面量`)
